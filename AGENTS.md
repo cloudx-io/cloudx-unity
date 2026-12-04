@@ -21,10 +21,12 @@ published on this repository. Work on a new branch; never push to `main`.
        --pattern 'CloudXSdk-X.Y.Z.unitypackage' --dir /tmp/cloudx-unity-X.Y.Z
    gh api repos/cloudx-io/cloudx-unity/releases/tags/vX.Y.Z \
        --jq '.assets[] | {name, digest}'
-   shasum -a 256 /tmp/cloudx-unity-X.Y.Z/CloudXSdk-X.Y.Z.unitypackage
+   shasum -a 256 /tmp/cloudx-unity-X.Y.Z/CloudXSdk-X.Y.Z.unitypackage | awk '{print $1}'
    ```
 
-   The digest must equal `sha256:` plus the `shasum` output. Stop if it does not.
+   The digest must equal `sha256:` plus the hash that last command prints
+   (`shasum` alone also prints the file name, so compare only the hash). Stop
+   if they do not match.
 
 2. **Extract the package and copy the SDK files.** A `.unitypackage` is a gzip
    tar archive with one folder per asset GUID, holding `pathname`, `asset` and
