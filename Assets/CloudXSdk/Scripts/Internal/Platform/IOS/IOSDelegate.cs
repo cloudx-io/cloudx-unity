@@ -24,9 +24,6 @@ namespace CloudX.IOS
     /// </summary>
     internal class IOSDelegate : PlatformDelegate
     {
-        // Callback delegate type matching native CLXUnityBackgroundCallback
-        private delegate void CLXUnityBackgroundCallback(string args);
-
         // Initialization callbacks
         private static Action<CloudXSdkConfiguration>? _initializationOnSuccess;
         private static Action<CloudXError>? _initializationOnFailure;
@@ -93,8 +90,14 @@ namespace CloudX.IOS
 
         #region Native Method Declarations
 
+        private delegate void CLXUnityBackgroundCallback(string args, IntPtr validity);
+
         [DllImport("__Internal")]
         private static extern void _CLXSetBackgroundCallback(CLXUnityBackgroundCallback callback);
+
+        [DllImport("__Internal")]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool _CLXConsumeCallbackValidity(IntPtr context);
 
         [DllImport("__Internal")]
         private static extern void _CLXInitialize(string appKey, string pluginVersion);
@@ -283,22 +286,48 @@ namespace CloudX.IOS
 
         #region Callback Handler
 
-        /// <summary>
-        /// Static callback invoked by native code on a serial background queue thread. Must be static
-        /// with MonoPInvokeCallback. Parses JSON and routes to appropriate event handlers; everything it
-        /// touches (statics, ConcurrentDictionary, UnityMainThreadDispatcher.Enqueue, Debug.Log) is thread-safe.
-        /// </summary>
-        [MonoPInvokeCallback(typeof(CLXUnityBackgroundCallback))]
-        private static void BackgroundCallback(string propsStr)
+#if UNITY_IOS && !UNITY_EDITOR
+        /*
+         * Owns the native validity check until managed delivery. SafeHandle also releases it
+         * if Unity discards a queued callback when its dispatcher is destroyed.
+         */
+        private sealed class CallbackValidity : SafeHandle
         {
-            if (string.IsNullOrEmpty(propsStr) || _instance == null)
+            internal CallbackValidity(IntPtr context) : base(IntPtr.Zero, ownsHandle: true)
             {
-                return;
+                SetHandle(context);
             }
 
+            public override bool IsInvalid => handle == IntPtr.Zero;
+
+            internal bool Consume()
+            {
+                var current = _CLXConsumeCallbackValidity(handle);
+                SetHandleAsInvalid();
+                return current;
+            }
+
+            protected override bool ReleaseHandle()
+            {
+                _CLXConsumeCallbackValidity(handle);
+                return true;
+            }
+        }
+
+        /** Receives callbacks on the native serial background queue. */
+        [MonoPInvokeCallback(typeof(CLXUnityBackgroundCallback))]
+        private static void BackgroundCallback(string propsStr, IntPtr validityContext)
+        {
+            var validity = validityContext == IntPtr.Zero ? null : new CallbackValidity(validityContext);
+            var dispatched = false;
             string? eventName = null;
             try
             {
+                if (string.IsNullOrEmpty(propsStr) || _instance == null)
+                {
+                    return;
+                }
+
                 var props = Json.Parse(propsStr) as Dictionary<string, object>;
                 if (props == null || !props.ContainsKey("name"))
                 {
@@ -314,8 +343,9 @@ namespace CloudX.IOS
                 }
                 CloudXSdk.Log.LogDebug(() => $"iOS callback received: {eventName}");
 
-                // Route to appropriate handler
-                HandleEvent(eventName, props);
+                Func<bool>? isCurrent = validity == null ? null : validity.Consume;
+                HandleEvent(eventName, props, isCurrent);
+                dispatched = true;
             }
             catch (Exception e)
             {
@@ -323,7 +353,15 @@ namespace CloudX.IOS
                 // CallbackDispatcher); this guards JSON parsing and routing at the P/Invoke boundary.
                 CloudXSdk.Log.LogError(() => $"Error handling iOS callback {eventName ?? "<unparsed>"}: {e.GetType().Name}: {e.Message}", e);
             }
+            finally
+            {
+                if (!dispatched)
+                {
+                    validity?.Dispose();
+                }
+            }
         }
+#endif
 
         /*
          * Events whose per-event default is the native callback thread when
@@ -338,13 +376,8 @@ namespace CloudX.IOS
             "OnRewardedAdRevenuePaidEvent",
         };
 
-        private static void HandleEvent(string eventName, Dictionary<string, object> props)
+        internal static void DispatchEvent(string eventName, Func<bool>? isCurrent, Action invoke)
         {
-            // Extract common fields
-            var adUnitId = GetString(props, "adUnitId");
-            var ad = CreateCloudXAd(props);
-            var error = CreateCloudXError(props);
-
             /*
              * Fullscreen revenue events default to the native callback thread: the Unity player is
              * paused or covered while the ad shows, so main-thread delivery would wait until the ad
@@ -358,6 +391,32 @@ namespace CloudX.IOS
             var keepInBackground = BackgroundEventNames.Contains(eventName);
             CallbackDispatcher.Dispatch(eventName, keepInBackground, () =>
             {
+                if (isCurrent != null && !isCurrent())
+                {
+                    return;
+                }
+
+                invoke();
+            });
+        }
+
+        internal static void SetInitializationCallbacks(
+            Action<CloudXSdkConfiguration>? onSuccess,
+            Action<CloudXError>? onFailure)
+        {
+            _initializationOnSuccess = onSuccess;
+            _initializationOnFailure = onFailure;
+        }
+
+        internal static void HandleEvent(string eventName, Dictionary<string, object> props, Func<bool>? isCurrent)
+        {
+            // Extract common fields
+            var adUnitId = GetString(props, "adUnitId");
+            var ad = CreateCloudXAd(props);
+            var error = CreateCloudXError(props);
+
+            DispatchEvent(eventName, isCurrent, () =>
+            {
                 switch (eventName)
                 {
                     // SDK Initialization
@@ -365,7 +424,7 @@ namespace CloudX.IOS
                         var success = GetBool(props, "success");
                         if (success)
                         {
-                            _initializationOnSuccess?.Invoke(new CloudXSdkConfiguration());
+                            _initializationOnSuccess?.Invoke(CreateSdkConfiguration(props));
                         }
                         else
                         {
@@ -521,8 +580,7 @@ namespace CloudX.IOS
         )
         {
 #if UNITY_IOS && !UNITY_EDITOR
-            _initializationOnSuccess = onSuccess;
-            _initializationOnFailure = onFailure;
+            SetInitializationCallbacks(onSuccess, onFailure);
             CloudXSdk.Log.LogDebug(() => $"Initialize called - appKey: {appKey}, pluginVersion: {pluginVersion}");
             _CLXInitialize(appKey, pluginVersion);
 #else
@@ -1019,6 +1077,22 @@ namespace CloudX.IOS
                 StringUtils.NullIfEmpty(GetString(props, "mediatorName")),
                 StringUtils.NullIfEmpty(GetString(props, "mediatorAdUnitId"))
             );
+        }
+
+        internal static CloudXSdkConfiguration CreateSdkConfiguration(Dictionary<string, object> props)
+        {
+            var configurations = new Dictionary<string, CloudXAdUnitConfiguration>();
+            if (props.TryGetValue("adUnitConfigurations", out var raw) && raw is Dictionary<string, object> units)
+            {
+                foreach (var kvp in units)
+                {
+                    // A unit the game cannot read is left out: a missing entry means "unknown", never "disabled".
+                    if (string.IsNullOrEmpty(kvp.Key) || kvp.Value is not Dictionary<string, object> unit) continue;
+                    if (!unit.TryGetValue("isOrchestratorEnabled", out var enabled) || enabled is not bool isEnabled) continue;
+                    configurations[kvp.Key] = new CloudXAdUnitConfiguration(isEnabled);
+                }
+            }
+            return new CloudXSdkConfiguration(configurations);
         }
 
         private static CloudXAdFormat ParseCloudXAdFormat(string adFormatStr)

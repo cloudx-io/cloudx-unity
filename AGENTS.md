@@ -35,9 +35,19 @@ published on this repository. Work on a new branch; never push to `main`.
    `git diff` shows only the files the release changed.
 
 3. **Keep the floating core pins.** `Assets/CloudXSdk/Editor/CloudXDependencies.xml`
-   keeps `io.cloudx:sdk:4.+` (Android) and `CloudXCore` `~> 3.0` (iOS) instead
-   of the exact versions in the package, so the demo picks up compatible native
-   releases. On a major version bump, ask the maintainer before changing them.
+   keeps `io.cloudx:sdk:4.+` (Android) and, on the `CloudXCore` Swift package
+   entry (iOS), `upToNextMajor="true"`, instead of the exact versions in the
+   package, so the demo picks up compatible native releases. On a major
+   version bump, ask the maintainer before changing them.
+
+   The demo's own adapters are in
+   `Assets/Scripts/Editor/CloudXDemoDependencies.xml`. Android adapters float
+   (`N.+`). iOS adapters are Swift packages and cannot float, because a CloudX
+   adapter package carries its whole version in the major number. Set each
+   enabled iOS adapter, and the vendor SDK package listed with it, to the
+   version in the commented entry for that adapter in the new
+   `CloudXDependencies.xml`. Do not enable the same Swift package in both
+   files.
 
 4. **Do not add the package's `Assets/ExternalDependencyManager` folder.** The
    demo resolves External Dependency Manager through its own packages.
