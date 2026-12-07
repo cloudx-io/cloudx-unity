@@ -6,6 +6,7 @@
 //
 
 #import "CLXUnityAdManager.h"
+#import "CLXUnityDeferredBannerSlot.h"
 #import <math.h>
 
 #ifdef __cplusplus
@@ -16,6 +17,8 @@ extern "C" {
     UIWindow* UnityGetMainWindow(void);
     // Unity view controller notification, posted after every layout pass of the Unity view
     extern NSString* const kUnityViewDidLayoutSubviews;
+    // Unity view controller notification, posted from viewDidAppear:
+    extern NSString* const kUnityViewDidAppear;
     /*
      * Unity trampoline flag. Set in applicationWillResignActive:, in applicationWillTerminate:
      * (from 2022.3.44f1 and 6000.0.15f1) and on quit; cleared in applicationDidBecomeActive:.
@@ -71,6 +74,8 @@ typedef NS_ENUM(NSInteger, AdLoadType) {
 /// TODO(CXD-610): Refactor Unity iOS load-failure routing to match Android bridge callback wiring.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *loadingAdTypes;
 @property (nonatomic, strong) NSMutableSet<NSString *> *disabledAutoRefreshPlacements;
+@property (nonatomic, strong) NSMutableSet<NSString *> *deferredBannerAdUnitIds;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, CLXUnityDeferredBannerSlot *> *deferredBannerSlots;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingBannerPlacements;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingBannerCustomData;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, id> *> *pendingBannerExtraParameters;
@@ -99,7 +104,23 @@ typedef NS_ENUM(NSInteger, AdLoadType) {
 
 static CLXUnityBackgroundCallback _backgroundCallback;
 static NSString *const TAG = @"CLXUnityAdManager";
+static NSString *const CLXDeferBannerShowKey = @"defer_show";
+static NSString *const CLXRestoreBannerKey = @"defer_render_reshow";
 static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner height 50pt / 2
+
+static NSNumber *CLXDeferredBannerBoolean(id value) {
+    if (!value || value == NSNull.null) {
+        return @NO;
+    }
+    if ([value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
+        return value;
+    }
+    if ([value isKindOfClass:NSString.class]) {
+        if ([value isEqualToString:@"true"]) return @YES;
+        if ([value isEqualToString:@"false"]) return @NO;
+    }
+    return nil;
+}
 
 @implementation CLXUnityAdManager
 
@@ -127,6 +148,8 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
         _verticalBannerEdgeConstraints = [NSMutableDictionary new];
         _loadingAdTypes = [NSMutableDictionary new];
         _disabledAutoRefreshPlacements = [NSMutableSet new];
+        _deferredBannerAdUnitIds = [NSMutableSet new];
+        _deferredBannerSlots = [NSMutableDictionary new];
         _pendingBannerPlacements = [NSMutableDictionary new];
         _pendingBannerCustomData = [NSMutableDictionary new];
         _pendingBannerExtraParameters = [NSMutableDictionary new];
@@ -142,6 +165,10 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(unityViewDidLayoutSubviews:)
                                                      name:kUnityViewDidLayoutSubviews
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(unityViewDidAppear:)
+                                                     name:kUnityViewDidAppear
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(applicationDidBecomeActive:)
@@ -168,9 +195,15 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
         [[CloudXCore shared] initializeWithConfiguration:config completion:^(CLXSdkConfiguration * _Nullable sdkConfiguration, CLXError * _Nullable error) {
             BOOL success = (sdkConfiguration != nil);
             if (success) {
+                // C# routes each placement on this map before the first ad request.
+                NSMutableDictionary<NSString *, NSDictionary *> *adUnitConfigurations = [NSMutableDictionary dictionary];
+                [sdkConfiguration.adUnitConfigurations enumerateKeysAndObjectsUsingBlock:^(NSString *adUnitId, CLXAdUnitConfiguration *unit, BOOL *stop) {
+                    adUnitConfigurations[adUnitId] = @{@"isOrchestratorEnabled": unit.isOrchestratorEnabled ? @YES : @NO};
+                }];
                 [self forwardEventWithArgs:@{
                     @"name": @"OnSdkInitializedEvent",
-                    @"success": @YES
+                    @"success": @YES,
+                    @"adUnitConfigurations": [adUnitConfigurations copy]
                 }];
             } else {
                 [self log:@"SDK initialization failed: %@", error.localizedDescription];
@@ -285,12 +318,21 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
              positionDescription:(NSString *)positionDescription
                         vertical:(BOOL)vertical {
     clx_unity_dispatch_on_main_thread(^{
+        BOOL deferShow = [self.deferredBannerAdUnitIds containsObject:adUnitId];
         BOOL shouldKeepAutoRefreshDisabled = [self.disabledAutoRefreshPlacements containsObject:adUnitId];
-        if (self.banners[adUnitId]) {
+        if (self.banners[adUnitId] || self.deferredBannerSlots[adUnitId]) {
             [self destroyBannerWithAdUnitId:adUnitId];
             if (shouldKeepAutoRefreshDisabled) {
                 [self.disabledAutoRefreshPlacements addObject:adUnitId];
             }
+            if (deferShow) {
+                [self.deferredBannerAdUnitIds addObject:adUnitId];
+            }
+        }
+
+        if (deferShow && !vertical) {
+            [self createDeferredBannerWithAdUnitId:adUnitId position:positionDescription];
+            return;
         }
 
         UIViewController *viewController = [self unityViewController];
@@ -345,6 +387,51 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
     });
 }
 
+- (void)createDeferredBannerWithAdUnitId:(NSString *)adUnitId position:(NSString *)position {
+    __weak CLXUnityAdManager *weakSelf = self;
+    CLXUnityDeferredBannerSlot *slot = [[CLXUnityDeferredBannerSlot alloc]
+        initWithAdUnitId:adUnitId
+        factory:^CLXBannerAdView *{
+            return [[CloudXCore shared] createBannerWithAdUnitId:adUnitId];
+        }
+        host:^UIView *{
+            /*
+             * Nil while the Unity view is out of its window, so a selected ad is attached only
+             * on screen. CloudXCore draws a banner that enters a window unhidden; unhiding it
+             * later does not draw it. unityViewDidAppear: retries the attach.
+             */
+            UIView *host = [weakSelf unityViewController].view;
+            return host.window ? host : nil;
+        }
+        layout:^(UIView *banner, UIView *host) {
+            [weakSelf positionAdView:banner position:position inSuperview:host];
+        }
+        scheduleRetirement:^dispatch_block_t(dispatch_block_t action) {
+            return CLXUnityScheduleBannerRetirement(action);
+        }
+        events:^(NSString *name, CLXAd *ad, CLXError *error, CLXUnityBannerEventValidity _Nullable isCurrent) {
+            CLXUnityAdManager *manager = weakSelf;
+            NSMutableDictionary *args = [@{@"name": name, @"adUnitId": adUnitId} mutableCopy];
+            [manager addAdFieldsToArgs:args ad:ad];
+            if ([name isEqualToString:@"OnBannerAdLoadFailedEvent"]) {
+                args[@"errorCode"] = @(error ? error.code : CLXErrorCodeInternalError);
+                args[@"errorMessage"] = error ? (error.localizedDescription ?: @"") : @"Could not create deferred banner";
+            }
+            [manager forwardEventWithArgs:args whileCurrent:isCurrent];
+        }];
+
+    slot.placement = self.pendingBannerPlacements[adUnitId];
+    slot.customData = self.pendingBannerCustomData[adUnitId];
+    [self.pendingBannerExtraParameters[adUnitId] enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
+        [slot setExtraParameter:key value:value];
+    }];
+    [self.pendingBannerPlacements removeObjectForKey:adUnitId];
+    [self.pendingBannerCustomData removeObjectForKey:adUnitId];
+    [self.pendingBannerExtraParameters removeObjectForKey:adUnitId];
+    self.deferredBannerSlots[adUnitId] = slot;
+    [slot load];
+}
+
 /*
  * Attaches a created-but-detached ad view on first show. The addSubview: is what
  * makes CloudXCore render an already-loaded creative, so callers must clear
@@ -389,6 +476,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)showBannerWithAdUnitId:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if (slot) {
+            [slot show];
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             return;
@@ -411,6 +503,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)hideBannerWithAdUnitId:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if (slot) {
+            [slot hide];
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             return;
@@ -423,6 +520,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)loadBannerWithAdUnitId:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if (slot) {
+            [slot load];
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             return;
@@ -440,6 +542,10 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)startBannerAutoRefreshForAdUnitId:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        if (self.deferredBannerSlots[adUnitId]) {
+            [self log:@"Ignoring start auto-refresh for deferred banner \"%@\"", adUnitId];
+            return;
+        }
         [self.disabledAutoRefreshPlacements removeObject:adUnitId];
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
@@ -464,6 +570,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)setBannerPlacement:(NSString *)placement forAdUnit:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if (slot) {
+            slot.placement = placement;
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             if (placement) {
@@ -482,6 +593,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)setBannerCustomData:(NSString *)customData forAdUnit:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if (slot) {
+            slot.customData = customData;
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             if (customData) {
@@ -500,6 +616,35 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)setBannerExtraParameter:(nullable id)value key:(NSString *)key forAdUnit:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        if ([key isEqualToString:CLXDeferBannerShowKey]) {
+            NSNumber *enabled = CLXDeferredBannerBoolean(value);
+            if (!enabled) {
+                [self log:@"Ignoring %@ for banner \"%@\". Use true or false.", key, adUnitId];
+                return;
+            }
+            if (enabled.boolValue) {
+                [self.deferredBannerAdUnitIds addObject:adUnitId];
+            } else {
+                [self.deferredBannerAdUnitIds removeObject:adUnitId];
+            }
+            if (slot || self.banners[adUnitId]) {
+                [self log:@"%@ for banner \"%@\" takes effect on the next create.", key, adUnitId];
+            }
+            return;
+        }
+        if ([key isEqualToString:CLXRestoreBannerKey]) {
+            if (slot && CLXDeferredBannerBoolean(value).boolValue) {
+                [slot restore];
+            } else {
+                [self log:@"Ignoring %@ for banner \"%@\". Use true with a deferred banner.", key, adUnitId];
+            }
+            return;
+        }
+        if (slot) {
+            [slot setExtraParameter:key value:value == NSNull.null ? nil : value];
+            return;
+        }
         CLXBannerAdView *banner = self.banners[adUnitId];
         if (!banner) {
             if (value) {
@@ -526,19 +671,11 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 
 - (void)destroyBannerWithAdUnitId:(NSString *)adUnitId {
     clx_unity_dispatch_on_main_thread(^{
+        CLXUnityDeferredBannerSlot *slot = self.deferredBannerSlots[adUnitId];
+        [self.deferredBannerSlots removeObjectForKey:adUnitId];
+        [self.deferredBannerAdUnitIds removeObject:adUnitId];
+        [slot destroy];
         CLXBannerAdView *banner = self.banners[adUnitId];
-        if (!banner) {
-            [self.bannerPositions removeObjectForKey:adUnitId];
-            [self.bannerVerticalKinds removeObjectForKey:adUnitId];
-            [self.verticalBannerEdgeConstraints removeObjectForKey:adUnitId];
-            [self.loadingAdTypes removeObjectForKey:adUnitId];
-            [self.disabledAutoRefreshPlacements removeObject:adUnitId];
-            [self.pendingBannerPlacements removeObjectForKey:adUnitId];
-            [self.pendingBannerCustomData removeObjectForKey:adUnitId];
-            [self.pendingBannerExtraParameters removeObjectForKey:adUnitId];
-            return;
-        }
-
         [banner destroy];
         [banner removeFromSuperview];
         [self.banners removeObjectForKey:adUnitId];
@@ -1356,6 +1493,10 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 }
 
 - (void)forwardEventWithArgs:(NSDictionary *)args {
+    [self forwardEventWithArgs:args whileCurrent:nil];
+}
+
+- (void)forwardEventWithArgs:(NSDictionary *)args whileCurrent:(BOOL (^_Nullable)(void))isCurrent {
     // Capture into a local so the block uses the callback that passed this check, not a later read of the static.
     CLXUnityBackgroundCallback callback = _backgroundCallback;
     if (!callback) {
@@ -1374,7 +1515,9 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
         self.backgroundCallbackEventsQueue.suspended = _didResignActive;
         [self.backgroundCallbackEventsQueue addOperationWithBlock:^{
             NSString *json = [CLXUnityAdManager serializeParameters:snapshot];
-            callback(json.UTF8String);
+            if (!isCurrent || isCurrent()) {
+                callback(json.UTF8String, isCurrent ? (__bridge_retained void *)[isCurrent copy] : NULL);
+            }
         }];
     });
 }
@@ -1720,10 +1863,12 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
 }
 
 - (void)positionAdView:(UIView *)adView position:(NSString *)position {
+    [self positionAdView:adView position:position inSuperview:[self unityViewController].view];
+}
+
+- (void)positionAdView:(UIView *)adView position:(NSString *)position inSuperview:(UIView *)superview {
     adView.translatesAutoresizingMaskIntoConstraints = NO;
     
-    UIViewController *viewController = [self unityViewController];
-    UIView *superview = viewController.view;
     UILayoutGuide *safeArea = superview.safeAreaLayoutGuide;
     
     // Remove existing constraints
@@ -1857,6 +2002,17 @@ static CGFloat const CLXVerticalBannerHalfStripWidth = 25.0; // standard banner 
             [self updateVerticalBannerEdgeConstraint:edgeConstraint superview:superview];
         }
     }];
+}
+
+/*
+ * A full-screen presentation over Unity takes the Unity view out of its window until it is
+ * dismissed. A deferred banner selected in that time waits, and Unity posts kUnityViewDidAppear
+ * once its view is back.
+ */
+- (void)unityViewDidAppear:(NSNotification *)notification {
+    for (CLXUnityDeferredBannerSlot *slot in self.deferredBannerSlots.allValues) {
+        [slot hostDidAppear];
+    }
 }
 
 /// Returns the banner for a placement and logs a warning when the caller expected one to exist.

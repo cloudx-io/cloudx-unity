@@ -22,21 +22,73 @@
         <androidPackage spec="io.cloudx:adapter-mobilefuse:1.+"/>
         <androidPackage spec="io.cloudx:adapter-taurusx:1.+"/>
     </androidPackages>
-    <iosPods>
-        <!-- CloudX Adapters — independent versions (3.5.0+). -->
-        <iosPod name="CloudXMetaAdapter" version="~> 6.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXVungleAdapter" version="~> 7.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXInMobiAdapter" version="~> 11.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXMintegralAdapter" version="~> 8.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXUnityAdsAdapter" version="~> 4.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXMagniteAdapterV2" version="~> 1.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXMolocoAdapter" version="~> 4.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXVerveAdapter" version="~> 3.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXGoogleWaterfallAdapter" version="~> 13.0" minTargetSdk="13.0"/>
-        <!-- Disabled in the iOS demo because CloudXDigitalTurbineAdapter 8.4.8.0 currently crashes on simulator only. -->
-        <!-- <iosPod name="CloudXDigitalTurbineAdapter" version="~> 8.0" minTargetSdk="13.0"/> -->
-        <iosPod name="CloudXPangleAdapter" version="~> 8.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXMobileFuseAdapter" version="~> 1.0" minTargetSdk="13.0"/>
-        <iosPod name="CloudXTaurusXAdapter" version="~> 1.0" minTargetSdk="13.0"/>
-    </iosPods>
+    <!-- CloudX adapters as Swift packages. Each adapter is pinned to an exact version. -->
+    <remoteSwiftPackages>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-meta.git" version="6220100.0.0">
+            <swiftPackage name="CloudXMetaAdapter" replacesPod="CloudXMetaAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/facebook/FBAudienceNetwork.git" version="6.22.1">
+            <swiftPackage name="FBAudienceNetwork" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-vungle.git" version="7070800.0.0">
+            <swiftPackage name="CloudXVungleAdapter" replacesPod="CloudXVungleAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/Vungle/VungleAdsSDK-SwiftPackageManager.git" version="7.7.8">
+            <swiftPackage name="VungleAdsSDK" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-inmobi.git" version="11050000.0.0">
+            <swiftPackage name="CloudXInMobiAdapter" replacesPod="CloudXInMobiAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/InMobi/InMobiSDK-Swift-Package.git" version="11.5.0">
+            <swiftPackage name="InMobiSDK" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-mintegral.git" version="8010702.0.0">
+            <swiftPackage name="CloudXMintegralAdapter" replacesPod="CloudXMintegralAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-unityads.git" version="4210000.0.0">
+            <swiftPackage name="CloudXUnityAdsAdapter" replacesPod="CloudXUnityAdsAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-magnite.git" version="1000600.0.0">
+            <swiftPackage name="CloudXMagniteAdapter" replacesPod="CloudXMagniteAdapterV2"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/MagniteEngineering/swift-package-manager.git" version="1.0.6">
+            <swiftPackage name="MagniteSDK" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-moloco.git" version="4130000.0.0">
+            <swiftPackage name="CloudXMolocoAdapter" replacesPod="CloudXMolocoAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/moloco/moloco-sdk-ios-spm.git" version="4.13.0">
+            <swiftPackage name="MolocoSDK" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-verve.git" version="3090300.0.0">
+            <swiftPackage name="CloudXVerveAdapter" replacesPod="CloudXVerveAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/vervegroup/hybid-ios-spm-sdk.git" version="3.9.3">
+            <swiftPackage name="HyBid" target="Main"/>
+        </remoteSwiftPackage>
+        <!-- Disabled in the iOS demo: the Google Mobile Ads Unity plugin installs the Google SDK through CocoaPods, and this Swift package would add a second copy. -->
+        <!--
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-googlewaterfall.git" version="13110000.0.0">
+            <swiftPackage name="CloudXGoogleWaterfallAdapter" replacesPod="CloudXGoogleWaterfallAdapter"/>
+        </remoteSwiftPackage>
+        -->
+        <!-- Disabled in the iOS demo because CloudXDigitalTurbineAdapter currently crashes on simulator only. -->
+        <!--
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-digitalturbine.git" version="8050102.0.0">
+            <swiftPackage name="CloudXDigitalTurbineAdapter" replacesPod="CloudXDigitalTurbineAdapter"/>
+        </remoteSwiftPackage>
+        -->
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-pangle.git" version="8030009.0.0">
+            <swiftPackage name="CloudXPangleAdapter" replacesPod="CloudXPangleAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-mobilefuse.git" version="1130000.0.0">
+            <swiftPackage name="CloudXMobileFuseAdapter" replacesPod="CloudXMobileFuseAdapter"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/mobilefuse/mobilefuse-ios-sdk-spm.git" version="1.13.0">
+            <swiftPackage name="MobileFuseSDK" target="Main"/>
+        </remoteSwiftPackage>
+        <remoteSwiftPackage url="https://github.com/cloudx-io/cloudx-ios-swift-package-adapter-taurusx.git" version="1180201.0.0">
+            <swiftPackage name="CloudXTaurusXAdapter" replacesPod="CloudXTaurusXAdapter"/>
+        </remoteSwiftPackage>
+    </remoteSwiftPackages>
 </dependencies>

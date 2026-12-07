@@ -204,6 +204,11 @@ namespace CloudX.Editor
             
             var unityMainTargetGuid = project.GetUnityMainTargetGuid();
             
+            project.UpdateBuildProperty(project.GetUnityFrameworkTargetGuid(), "OTHER_LDFLAGS",
+                new[] { "-ObjC" }, new string[0]);
+
+            AddSwiftPackageResources(project, unityMainTargetGuid);
+
             // Conditionally embed dynamic frameworks based on Podfile configuration
             EmbedDynamicFrameworksIfNeeded(buildPath, project, unityMainTargetGuid);
             
@@ -215,6 +220,29 @@ namespace CloudX.Editor
             AddPrivacyManifest(buildPath, project, project.GetUnityFrameworkTargetGuid());
 
             project.WriteToFile(projectPath);
+        }
+
+        // EDM links these SDKs to UnityFramework. Xcode builds their Swift package
+        // resource bundles but leaves them outside the app. Pangle looks for its
+        // nested bundle directly in the main bundle during initialization.
+        private static void AddSwiftPackageResources(PBXProject project, string mainTarget)
+        {
+            var resolvedProject = project.WriteToString();
+            var resources = project.GetResourcesBuildPhaseByTarget(mainTarget);
+
+            void Include(string product, string buildPath)
+            {
+                if (!resolvedProject.Contains($"productName = {product};")) return;
+
+                var projectPath = "CloudXPackageResources/" + Path.GetFileName(buildPath);
+                var guid = project.FindFileGuidByProjectPath(projectPath)
+                    ?? project.AddFile(buildPath, projectPath, PBXSourceTree.Build);
+                project.AddFileToBuildSection(mainTarget, resources, guid);
+            }
+
+            Include("CloudXPangleAdapter", "AdsGlobalPackage_AdsGlobalPackage.bundle/PAGAdSDK.bundle");
+            Include("CloudXMintegralAdapter", "MintegralAdSDK_MintegralAdSDK.bundle");
+            Include("CloudXLevelPlayMediator", "Unity-Ad-Quality-Swift-Package_AdQualityPrivacy.bundle");
         }
 
         /// <summary>

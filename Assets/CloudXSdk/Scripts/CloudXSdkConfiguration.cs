@@ -13,8 +13,8 @@ namespace CloudX
     public record CloudXSdkConfiguration
     {
         /// <summary>
-        /// Session configuration keyed by CloudX ad unit ID. Currently supplied on Android.
-        /// Missing entries mean unavailable, not disabled. iOS and Editor return an empty map.
+        /// Session configuration keyed by CloudX ad unit ID. Supplied on Android and iOS.
+        /// Missing entries mean unavailable, not disabled. The Editor returns an empty map.
         /// </summary>
         public IReadOnlyDictionary<string, CloudXAdUnitConfiguration> AdUnitConfigurations { get; }
 

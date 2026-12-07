@@ -50,6 +50,12 @@ extern "C"
     {
         [CLXUnityAdManager setUnityBackgroundCallback:backgroundCallback];
     }
+
+    bool _CLXConsumeCallbackValidity(void *context)
+    {
+        BOOL (^isCurrent)(void) = (__bridge_transfer id)context;
+        return isCurrent();
+    }
     
     #pragma mark - SDK Initialization
     

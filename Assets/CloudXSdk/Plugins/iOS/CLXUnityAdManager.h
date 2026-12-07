@@ -12,7 +12,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Callback function pointer for forwarding events to Unity
-typedef void (*CLXUnityBackgroundCallback)(const char* args);
+typedef void (*CLXUnityBackgroundCallback)(const char *args, void * _Nullable validity);
 
 /**
  * CLXUnityAdManager manages all CloudX ads for the Unity plugin.
